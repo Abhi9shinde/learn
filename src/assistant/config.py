@@ -8,6 +8,10 @@ from threading import RLock
 from typing import Any, Mapping
 
 
+def get_project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
 class ConfigurationError(ValueError):
     """Raised when configuration is missing, malformed, or invalid."""
 
@@ -37,7 +41,7 @@ class Settings:
 
     app_name: str = "Local Assistant"
     environment: str = "development"
-    data_dir: Path = Path.home() / ".local-assistant"
+    data_dir: Path = get_project_root()
     log_level: str = "INFO"
     observability_enabled: bool = True
 
