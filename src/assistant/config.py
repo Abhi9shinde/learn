@@ -7,6 +7,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
 
+from dotenv import dotenv_values
+
 
 def get_project_root() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -26,8 +28,9 @@ class Settings:
     Configuration precedence:
         1. Built-in defaults
         2. TOML configuration file
-        3. Environment variables
-        4. Explicit overrides
+        3. Project-root .env file (when environ is omitted)
+        4. Process environment variables
+        5. Explicit overrides
 
     Runtime-safe settings:
         - log_level
@@ -37,6 +40,10 @@ class Settings:
         - app_name
         - environment
         - data_dir
+        - api_token
+        - permitted_folders
+        - host
+        - port
     """
 
     app_name: str = "Local Assistant"
@@ -44,6 +51,13 @@ class Settings:
     data_dir: Path = get_project_root()
     log_level: str = "INFO"
     observability_enabled: bool = True
+    api_token: str | None = None
+    permitted_folders: tuple[Path, ...] = ()
+    host: str = "127.0.0.1"
+    port: int = 8000
+    rate_limit_requests: int = 60
+    rate_limit_window_seconds: int = 60
+    max_request_bytes: int = 1_048_576
 
     @classmethod
     def from_sources(
@@ -74,7 +88,16 @@ class Settings:
 
             values.update(file_values)
 
-        env = os.environ if environ is None else environ
+        if environ is None:
+            dotenv_path = get_project_root() / ".env"
+            env = {
+                key: value
+                for key, value in dotenv_values(dotenv_path).items()
+                if value is not None
+            }
+            env.update(os.environ)
+        else:
+            env = environ
 
         env_mapping = {
             "ASSISTANT_APP_NAME": "app_name",
@@ -82,6 +105,13 @@ class Settings:
             "ASSISTANT_DATA_DIR": "data_dir",
             "ASSISTANT_LOG_LEVEL": "log_level",
             "ASSISTANT_OBSERVABILITY_ENABLED": "observability_enabled",
+            "ASSISTANT_API_TOKEN": "api_token",
+            "ASSISTANT_PERMITTED_FOLDERS": "permitted_folders",
+            "ASSISTANT_HOST": "host",
+            "ASSISTANT_PORT": "port",
+            "ASSISTANT_RATE_LIMIT_REQUESTS": "rate_limit_requests",
+            "ASSISTANT_RATE_LIMIT_WINDOW_SECONDS": "rate_limit_window_seconds",
+            "ASSISTANT_MAX_REQUEST_BYTES": "max_request_bytes",
         }
 
         for env_key, setting_name in env_mapping.items():
@@ -107,6 +137,13 @@ class Settings:
         log_level = values["log_level"]
         data_dir = values["data_dir"]
         observability_enabled = values["observability_enabled"]
+        api_token = values["api_token"]
+        permitted_folders = values["permitted_folders"]
+        host = values["host"]
+        port = values["port"]
+        rate_limit_requests = values["rate_limit_requests"]
+        rate_limit_window_seconds = values["rate_limit_window_seconds"]
+        max_request_bytes = values["max_request_bytes"]
 
         if not isinstance(app_name, str) or not app_name.strip():
             raise ConfigurationError("app_name must be a non-empty string.")
@@ -159,12 +196,77 @@ class Settings:
                 "data_dir must be a valid filesystem path."
             ) from exc
 
+        if api_token is not None:
+            if not isinstance(api_token, str):
+                raise ConfigurationError("api_token must be a string.")
+            api_token = api_token.strip() or None
+
+        if isinstance(permitted_folders, str):
+            permitted_folders = [
+                item.strip()
+                for item in permitted_folders.split(os.pathsep)
+                if item.strip()
+            ]
+
+        if not isinstance(permitted_folders, (list, tuple)):
+            raise ConfigurationError(
+                "permitted_folders must be a list or an OS path-separated string."
+            )
+
+        resolved_folders: list[Path] = []
+        try:
+            for folder in permitted_folders:
+                resolved_folders.append(Path(folder).expanduser().resolve())
+        except (TypeError, OSError, RuntimeError) as exc:
+            raise ConfigurationError(
+                "permitted_folders must contain valid filesystem paths."
+            ) from exc
+
+        if not isinstance(host, str) or not host.strip():
+            raise ConfigurationError("host must be a non-empty string.")
+        host = host.strip()
+
+        integer_settings = {
+            "port": (port, 1, 65535),
+            "rate_limit_requests": (rate_limit_requests, 1, None),
+            "rate_limit_window_seconds": (rate_limit_window_seconds, 1, None),
+            "max_request_bytes": (max_request_bytes, 1, None),
+        }
+        normalized_integers: dict[str, int] = {}
+
+        for name, (value, minimum, maximum) in integer_settings.items():
+            try:
+                normalized = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ConfigurationError(f"{name} must be an integer.") from exc
+
+            if normalized < minimum or (
+                maximum is not None and normalized > maximum
+            ):
+                if maximum is None:
+                    raise ConfigurationError(
+                        f"{name} must be an integer greater than or equal to {minimum}."
+                    )
+                raise ConfigurationError(
+                    f"{name} must be an integer between {minimum} and {maximum}."
+                )
+            normalized_integers[name] = normalized
+
         return cls(
             app_name=app_name.strip(),
             environment=environment,
             data_dir=resolved_data_dir,
             log_level=log_level,
             observability_enabled=observability_enabled,
+            api_token=api_token,
+            permitted_folders=tuple(resolved_folders),
+            host=host,
+            port=normalized_integers["port"],
+            rate_limit_requests=normalized_integers["rate_limit_requests"],
+            rate_limit_window_seconds=normalized_integers[
+                "rate_limit_window_seconds"
+            ],
+            max_request_bytes=normalized_integers["max_request_bytes"],
         )
 
 
@@ -188,6 +290,10 @@ class SettingsManager:
             "app_name",
             "environment",
             "data_dir",
+            "api_token",
+            "permitted_folders",
+            "host",
+            "port",
         }
     )
 

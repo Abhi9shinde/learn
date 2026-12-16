@@ -6,6 +6,7 @@ from assistant.models.message import Message
 from assistant.models.workflow import Workflow
 from assistant.models.memory import Memory
 from assistant.models.record_history import RecordHistory
+from assistant.models.idempotency import IdempotencyRecord
 
 __all__ = [
     "Note",
@@ -16,4 +17,5 @@ __all__ = [
     "Workflow",
     "Memory",
     "RecordHistory",
+    "IdempotencyRecord",
 ]
