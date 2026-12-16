@@ -1,7 +1,9 @@
 from pathlib import Path
+import os
 
 import pytest
 
+import assistant.config as config_module
 from assistant.config import (
     ConfigurationError,
     RestartRequiredError,
@@ -31,6 +33,35 @@ def test_environment_overrides_defaults():
     settings = Settings.from_sources(environ={"ASSISTANT_ENVIRONMENT": "testing"})
 
     assert settings.environment == "testing"
+
+
+def test_project_dotenv_is_loaded_when_environment_is_omitted(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / ".env").write_text(
+        "ASSISTANT_API_TOKEN=dotenv-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "get_project_root", lambda: tmp_path)
+    monkeypatch.delenv("ASSISTANT_API_TOKEN", raising=False)
+
+    settings = Settings.from_sources()
+
+    assert settings.api_token == "dotenv-token"
+
+
+def test_process_environment_overrides_project_dotenv(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text(
+        "ASSISTANT_API_TOKEN=dotenv-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "get_project_root", lambda: tmp_path)
+    monkeypatch.setenv("ASSISTANT_API_TOKEN", "process-token")
+
+    settings = Settings.from_sources()
+
+    assert settings.api_token == "process-token"
 
 
 def test_invalid_environment_raises_error():
@@ -138,3 +169,58 @@ def test_failed_restart_reload_keeps_all_active_settings(tmp_path):
         manager.reload()
 
     assert manager.current == initial
+
+
+def test_m3_settings_load_from_environment(tmp_path):
+    first_folder = tmp_path / "first"
+    second_folder = tmp_path / "second"
+
+    settings = Settings.from_sources(
+        environ={
+            "ASSISTANT_API_TOKEN": "local-test-token",
+            "ASSISTANT_PERMITTED_FOLDERS": os.pathsep.join(
+                [str(first_folder), str(second_folder)]
+            ),
+            "ASSISTANT_HOST": "127.0.0.1",
+            "ASSISTANT_PORT": "9000",
+            "ASSISTANT_RATE_LIMIT_REQUESTS": "12",
+            "ASSISTANT_RATE_LIMIT_WINDOW_SECONDS": "30",
+            "ASSISTANT_MAX_REQUEST_BYTES": "65536",
+        },
+    )
+
+    assert settings.api_token == "local-test-token"
+    assert settings.permitted_folders == (
+        first_folder.resolve(),
+        second_folder.resolve(),
+    )
+    assert settings.port == 9000
+    assert settings.rate_limit_requests == 12
+    assert settings.rate_limit_window_seconds == 30
+    assert settings.max_request_bytes == 65536
+
+
+def test_empty_api_token_is_normalized_to_none():
+    settings = Settings.from_sources(
+        environ={},
+        overrides={"api_token": ""},
+    )
+
+    assert settings.api_token is None
+
+
+@pytest.mark.parametrize(
+    "setting_name",
+    [
+        "port",
+        "rate_limit_requests",
+        "rate_limit_window_seconds",
+        "max_request_bytes",
+    ],
+)
+def test_invalid_integer_m3_setting_is_rejected(setting_name):
+    with pytest.raises(ConfigurationError, match="integer"):
+        Settings.from_sources(
+            environ={},
+            overrides={setting_name: "not-an-integer"},
+        )

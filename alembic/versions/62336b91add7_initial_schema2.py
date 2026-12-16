@@ -40,8 +40,14 @@ def upgrade() -> None:
         "notes", sa.Column("version", sa.Integer(), nullable=False, server_default="1")
     )
 
-    op.add_column("tasks", sa.Column("version", sa.Integer(), nullable=False))
-    op.add_column("workflows", sa.Column("version", sa.Integer(), nullable=False))
+    op.add_column(
+        "tasks",
+        sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
+    )
+    op.add_column(
+        "workflows",
+        sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
+    )
     # ### end Alembic commands ###
 
 
