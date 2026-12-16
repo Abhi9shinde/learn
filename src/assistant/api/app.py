@@ -19,6 +19,8 @@ from assistant.api.routers.history import router as history_router
 from assistant.api.routers.jobs import router as jobs_router
 from assistant.api.routers.notes import router as notes_router
 from assistant.api.routers.tasks import router as tasks_router
+from assistant.api.routers.llm import router as llm_router
+from assistant.api.routers.llm_chat import router as llm_chat_router
 from assistant.config import Settings
 from assistant.db.engine import create_database_engine
 from assistant.db.session import create_session_factory
@@ -134,4 +136,6 @@ def create_app(
     app.include_router(files_router, prefix="/api/v1")
     app.include_router(history_router, prefix="/api/v1")
     app.include_router(jobs_router, prefix="/api/v1")
+    app.include_router(llm_router, prefix="/api/v1")
+    app.include_router(llm_chat_router, prefix="/api/v1")
     return app

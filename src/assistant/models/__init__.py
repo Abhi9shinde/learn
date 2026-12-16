@@ -8,6 +8,8 @@ from assistant.models.memory import Memory
 from assistant.models.record_history import RecordHistory
 from assistant.models.idempotency import IdempotencyRecord
 from assistant.models.job import Job
+from assistant.models.llm_model import LLMModel
+from assistant.models.llm_usage import LLMUsage
 
 __all__ = [
     "Note",
@@ -20,4 +22,6 @@ __all__ = [
     "RecordHistory",
     "IdempotencyRecord",
     "Job",
+    "LLMModel",
+    "LLMUsage",
 ]
