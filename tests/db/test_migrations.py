@@ -67,4 +67,4 @@ def test_upgrade_adds_versions_to_existing_tasks_and_workflows(tmp_path):
 
     assert task_version == 1
     assert workflow_version == 1
-    assert revision == "c4f2d8a1b6e3"
+    assert revision == "b7e19d6a4c02"

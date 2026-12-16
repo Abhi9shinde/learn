@@ -190,5 +190,26 @@ Authorization: Bearer replace-with-a-local-secret
 M3 provides versioned `/api/v1/` endpoints for tasks, notes, calendar events, recurring event occurrences, and permitted file operations.
 
 Use `X-Request-ID` to correlate an API request with structured logs. Write endpoints accept `Idempotency-Key` to safely repeat a request.
+Browse stored task, note, or event snapshots with
+`GET /api/v1/history/{record_type}/{record_id}`. Restore a saved version with
+`POST /api/v1/history/{record_type}/{record_id}/restore` and JSON body
+`{"version": 1}`. Both endpoints require bearer authentication.
 
 See [docs/m3_implementation.md](docs/m3_implementation.md) for implementation decisions, assumptions, test coverage, and remaining limitations.
+
+## M4 Background Jobs
+
+The API starts and stops the local async job worker with its application
+lifespan; no separate worker process is required. Set
+`ASSISTANT_JOB_WORKER_CONCURRENCY` in `.env` to limit simultaneous handlers
+(default: `2`). Jobs are created with `POST /api/v1/jobs`, read at
+`GET /api/v1/jobs/{job_id}`, cancelled at `POST /api/v1/jobs/{job_id}/cancel`,
+and monitored through the authenticated Server-Sent Events endpoint
+`GET /api/v1/jobs/progress`.
+
+The queue is generic: the API accepts a job only when an async handler for that
+type is registered by the application. Later milestones can register document
+import, model, or workflow handlers without changing the persistent queue.
+Handlers should report progress and checkpoints through their `JobContext`,
+check for cancellation between work units, and resolve file paths through the
+context to preserve M3's permitted-folder boundary.

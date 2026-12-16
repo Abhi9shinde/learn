@@ -198,6 +198,23 @@ def test_m3_settings_load_from_environment(tmp_path):
     assert settings.rate_limit_requests == 12
     assert settings.rate_limit_window_seconds == 30
     assert settings.max_request_bytes == 65536
+    assert settings.job_worker_concurrency == 2
+
+
+def test_job_worker_concurrency_loads_from_environment():
+    settings = Settings.from_sources(
+        environ={"ASSISTANT_JOB_WORKER_CONCURRENCY": "4"},
+    )
+
+    assert settings.job_worker_concurrency == 4
+
+
+def test_job_worker_concurrency_must_be_positive():
+    with pytest.raises(ConfigurationError, match="job_worker_concurrency"):
+        Settings.from_sources(
+            environ={},
+            overrides={"job_worker_concurrency": 0},
+        )
 
 
 def test_empty_api_token_is_normalized_to_none():

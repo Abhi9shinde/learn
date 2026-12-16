@@ -58,6 +58,7 @@ class Settings:
     rate_limit_requests: int = 60
     rate_limit_window_seconds: int = 60
     max_request_bytes: int = 1_048_576
+    job_worker_concurrency: int = 2
 
     @classmethod
     def from_sources(
@@ -112,6 +113,7 @@ class Settings:
             "ASSISTANT_RATE_LIMIT_REQUESTS": "rate_limit_requests",
             "ASSISTANT_RATE_LIMIT_WINDOW_SECONDS": "rate_limit_window_seconds",
             "ASSISTANT_MAX_REQUEST_BYTES": "max_request_bytes",
+            "ASSISTANT_JOB_WORKER_CONCURRENCY": "job_worker_concurrency",
         }
 
         for env_key, setting_name in env_mapping.items():
@@ -144,6 +146,7 @@ class Settings:
         rate_limit_requests = values["rate_limit_requests"]
         rate_limit_window_seconds = values["rate_limit_window_seconds"]
         max_request_bytes = values["max_request_bytes"]
+        job_worker_concurrency = values["job_worker_concurrency"]
 
         if not isinstance(app_name, str) or not app_name.strip():
             raise ConfigurationError("app_name must be a non-empty string.")
@@ -231,6 +234,7 @@ class Settings:
             "rate_limit_requests": (rate_limit_requests, 1, None),
             "rate_limit_window_seconds": (rate_limit_window_seconds, 1, None),
             "max_request_bytes": (max_request_bytes, 1, None),
+            "job_worker_concurrency": (job_worker_concurrency, 1, None),
         }
         normalized_integers: dict[str, int] = {}
 
@@ -240,9 +244,7 @@ class Settings:
             except (TypeError, ValueError) as exc:
                 raise ConfigurationError(f"{name} must be an integer.") from exc
 
-            if normalized < minimum or (
-                maximum is not None and normalized > maximum
-            ):
+            if normalized < minimum or (maximum is not None and normalized > maximum):
                 if maximum is None:
                     raise ConfigurationError(
                         f"{name} must be an integer greater than or equal to {minimum}."
@@ -263,10 +265,9 @@ class Settings:
             host=host,
             port=normalized_integers["port"],
             rate_limit_requests=normalized_integers["rate_limit_requests"],
-            rate_limit_window_seconds=normalized_integers[
-                "rate_limit_window_seconds"
-            ],
+            rate_limit_window_seconds=normalized_integers["rate_limit_window_seconds"],
             max_request_bytes=normalized_integers["max_request_bytes"],
+            job_worker_concurrency=normalized_integers["job_worker_concurrency"],
         )
 
 
@@ -294,6 +295,7 @@ class SettingsManager:
             "permitted_folders",
             "host",
             "port",
+            "job_worker_concurrency",
         }
     )
 

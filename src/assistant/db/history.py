@@ -45,6 +45,11 @@ def _decode(value: Any) -> Any:
     return value
 
 
+def decode_snapshot(snapshot: dict) -> dict:
+    """Convert stored datetime markers to datetime values for API responses."""
+    return _decode(snapshot)
+
+
 def record_snapshot(record: Any) -> dict:
     """Capture mapped column values, excluding the primary key."""
     mapper = sa_inspect(type(record))

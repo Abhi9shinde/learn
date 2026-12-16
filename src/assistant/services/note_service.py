@@ -73,16 +73,14 @@ class NoteService:
         if "title" in changes:
             title = str(changes["title"]).strip()
             if not title or len(title) > 255:
-                raise ValidationError(
-                    "Note title must contain 1 to 255 characters."
-                )
+                raise ValidationError("Note title must contain 1 to 255 characters.")
             changes["title"] = title
 
-        await snapshot_record(self.session, "note", note)
         for name, value in changes.items():
             setattr(note, name, value)
         note.updated_at = datetime.now(timezone.utc)
 
+        await snapshot_record(self.session, "note", note)
         try:
             await self.repository.update(note)
             await self.session.commit()

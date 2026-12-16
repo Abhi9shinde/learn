@@ -574,6 +574,20 @@ Services call the existing M2 `snapshot_record` before update/delete and on
 creation. The M2 history helper stores a JSON snapshot and version in
 `record_history`. M3 reuses it; it does not invent a separate history system.
 
+The authenticated history API exposes those snapshots:
+
+- `GET /api/v1/history/{record_type}/{record_id}` returns saved snapshots in
+  version order, including each version's timestamp and record fields.
+- `POST /api/v1/history/{record_type}/{record_id}/restore` accepts
+  `{"version": 1}` and restores that snapshot. Before applying it, the helper
+  saves the record's current state as another history entry.
+
+The M3 task, note, and event services currently create snapshots. A valid
+record type with no saved snapshots returns an empty list. Restoring requires
+the current record to exist; this endpoint does not recreate records that
+were deleted. Missing records or versions return 404, and unsupported record
+types are rejected. Datetimes in stored snapshots are decoded for API output.
+
 ### M2 features not replaced by M3
 
 M2 search, retention, repositories, and existing records continue to exist.
@@ -596,6 +610,9 @@ File: [`tests/api/test_api.py`](../tests/api/test_api.py)
   bearer tokens are rejected.
 - `test_task_api_crud_stale_conflict_and_validation`: task creation/read/update,
   version increment, stale update 409, and naive due-time rejection.
+- `test_history_api_lists_versions_and_restores_selected_version`: lists
+  snapshots, restores an earlier note version, verifies the restored record,
+  and checks missing-version and unsupported-type responses.
 - `test_idempotency_retry_and_key_conflict`: repeated create with same key and
   content returns the same task; changed content with that key is rejected.
 - `test_file_api_access_boundary_and_crud`: file write/read/list/delete,

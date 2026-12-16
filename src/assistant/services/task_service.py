@@ -12,7 +12,6 @@ from assistant.services.exceptions import (
     ValidationError,
 )
 
-
 ALLOWED_STATUSES = {"open", "in_progress", "completed", "cancelled"}
 ALLOWED_PRIORITIES = {"low", "medium", "high"}
 
@@ -110,9 +109,7 @@ class TaskService:
         if "title" in changes:
             title = str(changes["title"]).strip()
             if not title or len(title) > 255:
-                raise ValidationError(
-                    "Task title must contain 1 to 255 characters."
-                )
+                raise ValidationError("Task title must contain 1 to 255 characters.")
             changes["title"] = title
         if "status" in changes and changes["status"] not in ALLOWED_STATUSES:
             raise ValidationError("Invalid task status.")
@@ -121,15 +118,13 @@ class TaskService:
         if "due_at" in changes:
             due_at = changes["due_at"]
             if due_at is not None and due_at.tzinfo is None:
-                raise ValidationError(
-                    "Task due_at must include timezone information."
-                )
+                raise ValidationError("Task due_at must include timezone information.")
 
-        await snapshot_record(self.session, "task", task)
         for name, value in changes.items():
             setattr(task, name, value)
         task.updated_at = datetime.now(timezone.utc)
 
+        await snapshot_record(self.session, "task", task)
         try:
             await self.repository.update(task)
             await self.session.commit()

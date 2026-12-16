@@ -15,6 +15,8 @@ from assistant.api.errors import (
 from assistant.api.middleware import RequestProtectionMiddleware
 from assistant.api.routers.events import router as events_router
 from assistant.api.routers.files import router as files_router
+from assistant.api.routers.history import router as history_router
+from assistant.api.routers.jobs import router as jobs_router
 from assistant.api.routers.notes import router as notes_router
 from assistant.api.routers.tasks import router as tasks_router
 from assistant.config import Settings
@@ -28,6 +30,7 @@ from assistant.services.exceptions import (
     ValidationError,
 )
 from assistant.services.hooks import HookManager
+from assistant.services.job_worker import JobHandler, JobWorker
 
 
 async def http_exception_handler(request, exc: HTTPException):
@@ -75,6 +78,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     engine=None,
+    job_handlers: dict[str, JobHandler] | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_sources()
 
@@ -82,12 +86,22 @@ def create_app(
     if engine is None:
         engine = create_database_engine(settings.data_dir / "assistant.db")
     session_factory = create_session_factory(engine)
+    job_worker = JobWorker(
+        session_factory,
+        handlers=job_handlers,
+        settings=settings,
+        max_concurrent=settings.job_worker_concurrency,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
-        if owns_engine:
-            await engine.dispose()
+        try:
+            await job_worker.start()
+            yield
+        finally:
+            await job_worker.stop()
+            if owns_engine:
+                await engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -98,6 +112,7 @@ def create_app(
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.hooks = HookManager(settings)
+    app.state.job_worker = job_worker
     app.add_middleware(RequestProtectionMiddleware, settings=settings)
 
     app.add_exception_handler(RequestValidationError, validation_handler)
@@ -117,4 +132,6 @@ def create_app(
     app.include_router(notes_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
     app.include_router(files_router, prefix="/api/v1")
+    app.include_router(history_router, prefix="/api/v1")
+    app.include_router(jobs_router, prefix="/api/v1")
     return app
