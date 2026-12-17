@@ -1,215 +1,533 @@
-# Personal Assistant
+# Local Desktop Assistant — Backend
 
-A Python-based personal assistant project with a persistent data layer for managing conversations, messages, tasks, notes, events, workflows, and memories.
+A local-first personal assistant backend built with **Python, FastAPI, SQLite, SQLAlchemy, and LangChain/LangGraph**.
+
+The application provides APIs for managing tasks, events, notes, conversations, and files. It also supports LLM-powered assistants, configurable model providers, usage tracking, and background job processing.
+
+The application is designed to run locally. User data is stored on the machine rather than being sent to a third-party database or cloud storage service.
+
+---
 
 ## Features
 
-- SQLite-based persistent storage.
-- Asynchronous database access using SQLAlchemy.
-- Database schema management and migrations using Alembic.
-- Repository pattern for separating data-access logic from application logic.
-- Version tracking for concurrent updates.
-- Record history for storing and restoring previous states.
-- Full-text search across supported records.
+### Core application
 
-## Tech Stack
+- Local SQLite database for persistent application data.
+- Async database access using SQLAlchemy.
+- Database schema management using Alembic migrations.
+- Configurable settings through TOML files and environment variables.
+- Bearer-token authentication for protected API endpoints.
+- Request validation, error handling, and rate limiting.
+- Structured application logging and request observability.
 
-- Python 3.12+
-- SQLAlchemy (async)
-- SQLite
-- Alembic
-- pytest
-- pytest-asyncio
+### Data management
+
+- Create, retrieve, update, and delete tasks.
+- Manage calendar events, including timezone-aware dates.
+- Create and manage notes.
+- Version history and restoration for supported records.
+- Local file access restricted to configured permitted folders.
+
+### Background jobs
+
+- Persistent background job processing.
+- Configurable worker concurrency.
+- Job progress tracking.
+- Retry handling for recoverable failures.
+- Job cancellation and recovery after application restarts.
+- Live progress updates through Server-Sent Events (SSE).
+
+### LLM-powered assistants
+
+- Centralized LLM gateway for model requests.
+- LangChain integration with supported providers.
+- LangGraph-based assistant execution.
+- General, personalized, calendar, and task assistant profiles.
+- Tool calling through existing task and calendar services.
+- Configurable model selection, retries, timeouts, and fallback order.
+- Token usage and cost tracking.
+
+---
+
+## Technology Stack
+
+| Area                  | Technology     |
+| --------------------- | -------------- |
+| Language              | Python 3.12+   |
+| API framework         | FastAPI        |
+| Database              | SQLite         |
+| ORM                   | SQLAlchemy 2.x |
+| Migrations            | Alembic        |
+| Validation            | Pydantic       |
+| Async database driver | aiosqlite      |
+| LLM integration       | LangChain      |
+| Agent orchestration   | LangGraph      |
+| API server            | Uvicorn        |
+| Testing               | Pytest         |
+
+---
 
 ## Prerequisites
 
-Before getting started, install:
+Install the following before setting up the project:
 
-- Python 3.12 or later
-- Git
+1. **Python 3.12 or newer**
+2. **Git**
+3. An internet connection for the initial dependency installation and external LLM API requests.
+
+Check your Python installation:
+
+```bash
+python --version
+```
+
+Check Git:
+
+```bash
+git --version
+```
+
+---
 
 ## Installation
 
 ### 1. Clone the repository
 
 ```bash
-git clone <YOUR_GITHUB_REPOSITORY_URL>
-cd learn
+git clone <REPOSITORY_URL>
+```
+
+Move into the project directory:
+
+```bash
+cd <PROJECT_DIRECTORY>
 ```
 
 ### 2. Create a virtual environment
 
-**Windows (PowerShell):**
+```bash
+python -m venv .venv
+```
+
+Activate it.
+
+**Windows — PowerShell:**
 
 ```powershell
-python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-**macOS / Linux:**
+**Windows — Command Prompt:**
+
+```cmd
+.venv\Scripts\activate.bat
+```
+
+**Linux / macOS:**
 
 ```bash
-python3 -m venv .venv
 source .venv/bin/activate
 ```
 
 ### 3. Install dependencies
 
-```bash
-pip install -e .
-```
-
-### 4. Initialize the database
-
-Apply the database migrations:
+Install the project and its development dependencies:
 
 ```bash
-alembic upgrade head
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
 ```
 
-The database schema will be created and updated to the latest migration.
+This installs the dependencies declared in `pyproject.toml`, including the packages required for running the API and executing tests.
+
+---
+
+## Configuration
+
+The application supports configuration through:
+
+- Built-in defaults
+- A TOML configuration file
+- A project-root `.env` file
+- Process environment variables
+- Explicit runtime overrides
+
+Higher-priority sources override lower-priority sources.
+
+### 1. Create the environment file
+
+Copy the example environment file:
+
+**Windows PowerShell:**
+
+```powershell
+Copy-Item .env.example .env
+```
+
+**Linux / macOS:**
+
+```bash
+cp .env.example .env
+```
+
+### 2. Configure the application
+
+Open `.env` and configure the required values:
+
+```env
+ASSISTANT_APP_NAME=Local Assistant
+ASSISTANT_ENVIRONMENT=development
+
+# Local application data directory
+ASSISTANT_DATA_DIR=~/.local-assistant
+
+# Logging
+ASSISTANT_LOG_LEVEL=INFO
+ASSISTANT_OBSERVABILITY_ENABLED=true
+
+# API authentication
+ASSISTANT_API_TOKEN=replace-with-a-secure-token
+
+# Directories the assistant is allowed to access
+ASSISTANT_PERMITTED_FOLDERS=
+
+# API server
+ASSISTANT_HOST=127.0.0.1
+ASSISTANT_PORT=8000
+
+# Request protection
+ASSISTANT_RATE_LIMIT_REQUESTS=60
+ASSISTANT_RATE_LIMIT_WINDOW_SECONDS=60
+ASSISTANT_MAX_REQUEST_BYTES=1048576
+
+# Background worker
+ASSISTANT_JOB_WORKER_CONCURRENCY=2
+
+# LLM provider credentials
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+```
+
+The LLM provider credentials are optional unless you intend to use the corresponding provider. Keep API keys in environment variables or the local `.env` file. Never commit real credentials to Git.
+
+Generate a secure API token using Python:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Copy the generated value into `ASSISTANT_API_TOKEN`.
+
+### 3. Configure permitted folders
+
+The assistant can only access files inside the directories explicitly allowed by the configuration.
+
+For example, on Windows:
+
+```env
+ASSISTANT_PERMITTED_FOLDERS=C:\Users\YourUser\Documents;C:\Users\YourUser\Desktop
+```
+
+On Linux/macOS, use the operating system's path separator:
+
+```env
+ASSISTANT_PERMITTED_FOLDERS=/home/user/Documents:/home/user/Desktop
+```
+
+Leave this setting empty if no additional folders should be permitted.
+
+### 4. Optional TOML configuration
+
+You can also configure application settings through a TOML file.
+
+Copy the example:
+
+```bash
+# Windows PowerShell
+Copy-Item config.example.toml config.toml
+```
+
+Edit `config.toml` as needed.
+
+Environment variables take precedence over TOML values.
+
+---
+
+## Database Setup
+
+The application uses SQLite for local persistence.
+
+The database file is created inside the configured application data directory:
+
+```text
+~/.local-assistant/assistant.db
+```
+
+The actual location depends on `ASSISTANT_DATA_DIR`.
+
+Apply all database migrations from the project root:
+
+```bash
+python -m alembic upgrade head
+```
+
+This creates or updates the database schema to the latest migration.
+
+To check the current migration version:
+
+```bash
+python -m alembic current
+```
+
+You do not need to install or run a separate database server.
+
+---
+
+## Running the Application
+
+Start the FastAPI application from the project root:
+
+```bash
+python -m uvicorn assistant.api.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+If your configuration uses a different host or port, adjust the command accordingly.
+
+Once the application starts, open:
+
+- **Swagger UI:** http://127.0.0.1:8000/docs
+- **ReDoc:** http://127.0.0.1:8000/redoc
+- **Health check:** http://127.0.0.1:8000/api/v1/health
+
+The background job worker starts and stops with the application lifecycle. A separate worker process is not required.
+
+---
+
+## API Authentication
+
+Protected endpoints require a Bearer token.
+
+In Swagger UI:
+
+1. Open `/docs`.
+2. Click **Authorize**.
+3. Enter the configured API token.
+4. Authorize the session.
+
+For direct HTTP requests, include the header:
+
+```http
+Authorization: Bearer YOUR_ASSISTANT_API_TOKEN
+```
+
+The health endpoint can be used to verify that the API is responding.
+
+---
+
+## API Overview
+
+All API endpoints are versioned under `/api/v1`.
+
+| Resource   | Endpoint      | Description                        |
+| ---------- | ------------- | ---------------------------------- |
+| Health     | `GET /health` | Check application status           |
+| Tasks      | `/tasks`      | Manage tasks                       |
+| Events     | `/events`     | Manage calendar events             |
+| Notes      | `/notes`      | Manage notes                       |
+| Files      | `/files`      | Access permitted local files       |
+| History    | `/history`    | View and restore record versions   |
+| Jobs       | `/jobs`       | Submit and monitor background jobs |
+| LLM models | `/llm/models` | Manage configured LLM models       |
+| LLM chat   | `/llm/chat`   | Interact with assistant profiles   |
+| LLM usage  | `/llm/usage`  | Inspect token usage and costs      |
+
+For complete request and response schemas, use the interactive Swagger documentation at `/docs`.
+
+Protected endpoints require authentication.
+
+---
+
+## LLM Configuration
+
+The LLM gateway centralizes model requests and handles provider communication, retries, fallback attempts, token usage, and cost calculation.
+
+Provider credentials are read from environment variables:
+
+| Provider  | Environment variable |
+| --------- | -------------------- |
+| Anthropic | `ANTHROPIC_API_KEY`  |
+| OpenAI    | `OPENAI_API_KEY`     |
+
+Configure available providers and models through the LLM model management API.
+
+Model configuration includes:
+
+- Provider and model name.
+- Enabled or disabled status.
+- Default model selection.
+- Input and output pricing.
+- Request timeout.
+- Retry configuration.
+- Fallback priority.
+
+Only providers implemented by the gateway can be used.
+
+### Assistant profiles
+
+The chat endpoint supports the following assistant types:
+
+| Assistant      | Purpose                       |
+| -------------- | ----------------------------- |
+| `general`      | General-purpose conversations |
+| `personalized` | Context-aware conversations   |
+| `calendar`     | Calendar and event management |
+| `task`         | Task management               |
+
+Calendar and task operations use the application's existing service layer.
+
+---
 
 ## Running Tests
 
-Run the test suite using:
+Make sure the virtual environment is active and development dependencies are installed.
+
+Run the complete test suite:
 
 ```bash
-pytest
+python -m pytest
 ```
 
-To run a specific test:
+Run tests with verbose output:
 
 ```bash
-pytest tests/db/test_note_repository.py -v
+python -m pytest -v
 ```
+
+Run tests with coverage:
+
+```bash
+python -m pytest --cov=assistant --cov-report=term-missing
+```
+
+Tests are configured to be discovered from the `tests/` directory.
+
+---
 
 ## Project Structure
 
 ```text
-learn/
+.
 ├── alembic/
-│   └── versions/
+│   ├── versions/
+│   └── env.py
+│
 ├── src/
 │   └── assistant/
+│       ├── api/
+│       │   ├── routers/
+│       │   ├── dependencies.py
+│       │   ├── middleware.py
+│       │   └── app.py
+│       │
 │       ├── db/
 │       │   ├── repositories/
 │       │   ├── base.py
 │       │   ├── engine.py
 │       │   └── session.py
-│       └── models/
+│       │
+│       ├── models/
+│       ├── schemas/
+│       ├── services/
+│       └── config.py
+│
 ├── tests/
+│   ├── api/
+│   ├── db/
+│   └── ...
+│
+├── .env.example
+├── config.example.toml
 ├── alembic.ini
 ├── pyproject.toml
 └── README.md
 ```
 
-## Database
+The structure above shows the main application areas. Additional modules may exist as the project evolves.
 
-The project uses SQLite for persistent local storage.
+---
 
-The database stores:
+## Data and Security
 
-- Conversations and messages
-- Tasks and events
-- Notes and memories
-- Workflows
-- Record history
+- Application data is stored locally in SQLite.
+- File access is restricted to configured permitted folders.
+- API credentials and provider keys should be kept outside source control.
+- The `.env` file must not be committed.
+- The `.env.example` file contains configuration placeholders only.
+- API responses and application logs should not expose secret credentials.
+- Database migrations should be applied before starting a newly cloned or updated installation.
 
-Alembic manages schema changes through versioned migrations.
+The application binds to `127.0.0.1` by default, keeping the API accessible only from the local machine.
 
-To apply new migrations:
+---
+
+## Troubleshooting
+
+### Python version is incorrect
+
+Check the active interpreter:
 
 ```bash
-alembic upgrade head
+python --version
 ```
 
-To inspect the current migration:
+Make sure the virtual environment was created using Python 3.12 or newer.
+
+### Dependencies are missing
+
+Activate the virtual environment and reinstall:
 
 ```bash
-alembic current
+pip install -e ".[dev]"
 ```
 
-## Development
+### Database or migration errors
 
-Activate the virtual environment before running project commands.
+Run migrations again:
 
-When changing database models:
-
-1. Update the relevant SQLAlchemy model.
-2. Generate a migration:
-
-   ```bash
-   alembic revision --autogenerate -m "describe your change"
-   ```
-
-3. Review the generated migration.
-4. Apply it:
-
-   ```bash
-   alembic upgrade head
-   ```
-
-## Security and Data
-
-- Do not commit local database files containing user data.
-- Do not commit `.env` files or secrets.
-- Tests should use isolated test databases and must not modify real user data.
-
-## Project Status
-
-M1 (foundation), M2 (data layer), and M3 (services and local API) are implemented.
-
-## M3 Local API
-
-Start the API with:
-
-```powershell
-.venv\Scripts\python.exe -m uvicorn assistant.api.app:create_app --factory --host 127.0.0.1 --port 8000
+```bash
+python -m alembic upgrade head
 ```
 
-Open Swagger UI at `http://127.0.0.1:8000/docs`.
+### API authentication fails
 
-The application automatically loads settings from the project-root `.env` file
-when no process environment mapping is explicitly supplied. Create or edit that
-file locally, and never commit it:
+Check that `ASSISTANT_API_TOKEN` is configured and that the Bearer token in the request matches it.
 
-```dotenv
-ASSISTANT_API_TOKEN=replace-with-a-local-secret
-ASSISTANT_PERMITTED_FOLDERS=C:\Users\You\Documents
-```
+### LLM requests fail
 
-Process environment variables take precedence over `.env` values. If you have
-changed `.env`, restart the API so it reads the new settings.
+Verify that:
 
-Send protected requests with:
+1. The required provider API key is configured.
+2. The provider/model is enabled.
+3. A default model is configured, or an explicit model is selected.
+4. The machine has internet access for the provider request.
 
-```text
-Authorization: Bearer replace-with-a-local-secret
-```
+### Port is already in use
 
-M3 provides versioned `/api/v1/` endpoints for tasks, notes, calendar events, recurring event occurrences, and permitted file operations.
+Change `ASSISTANT_PORT` or select another port when starting Uvicorn.
 
-Use `X-Request-ID` to correlate an API request with structured logs. Write endpoints accept `Idempotency-Key` to safely repeat a request.
-Browse stored task, note, or event snapshots with
-`GET /api/v1/history/{record_type}/{record_id}`. Restore a saved version with
-`POST /api/v1/history/{record_type}/{record_id}/restore` and JSON body
-`{"version": 1}`. Both endpoints require bearer authentication.
+---
 
-See [docs/m3_implementation.md](docs/m3_implementation.md) for implementation decisions, assumptions, test coverage, and remaining limitations.
+## Development Notes
 
-## M4 Background Jobs
+- Run commands from the project root unless otherwise specified.
+- Keep dependencies declared in `pyproject.toml`.
+- Use Alembic migrations for database schema changes.
+- Keep secrets out of source control.
+- Add automated tests when introducing or changing functionality.
+- Prefer the existing service and repository layers instead of accessing database models directly from API routes.
 
-The API starts and stops the local async job worker with its application
-lifespan; no separate worker process is required. Set
-`ASSISTANT_JOB_WORKER_CONCURRENCY` in `.env` to limit simultaneous handlers
-(default: `2`). Jobs are created with `POST /api/v1/jobs`, read at
-`GET /api/v1/jobs/{job_id}`, cancelled at `POST /api/v1/jobs/{job_id}/cancel`,
-and monitored through the authenticated Server-Sent Events endpoint
-`GET /api/v1/jobs/progress`.
+---
 
-The queue is generic: the API accepts a job only when an async handler for that
-type is registered by the application. Later milestones can register document
-import, model, or workflow handlers without changing the persistent queue.
-Handlers should report progress and checkpoints through their `JobContext`,
-check for cancellation between work units, and resolve file paths through the
-context to preserve M3's permitted-folder boundary.
+## License
+
+Add the applicable project license here before distributing the repository.
