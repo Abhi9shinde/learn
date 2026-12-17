@@ -1,17 +1,26 @@
 from datetime import datetime, timezone
-from uuid import uuid4
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    SystemMessage,
+)
 
-from assistant.api.dependencies import get_session, require_bearer_token
+from assistant.api.dependencies import (
+    get_session,
+    require_bearer_token,
+)
 from assistant.models.conversation import Conversation
 from assistant.models.message import Message
-from assistant.services.llm_gateway import LLMGateway, LLMGatewayError
+from assistant.services.assistant_profiles import get_assistant_prompt
+from assistant.services.llm_gateway import LLMGatewayError
+from assistant.api.routers.llm_graph import build_llm_graph
 
 router = APIRouter(
     prefix="/llm",
@@ -45,30 +54,42 @@ async def chat(
     session: AsyncSession = Depends(get_session),
 ):
     try:
-        # Create a new conversation or retrieve the existing one.
+        # 1. Get existing conversation or create a new one.
         if data.conversation_id:
-            conversation = await session.get(Conversation, data.conversation_id)
+            conversation = await session.get(
+                Conversation,
+                data.conversation_id,
+            )
+
             if conversation is None:
                 raise HTTPException(
                     status_code=404,
-                    detail="Conversation not found",
+                    detail="Conversation not found.",
                 )
         else:
-            conversation = Conversation(id=str(uuid4()))
+            conversation = Conversation(
+                id=str(uuid.uuid4()),
+                started_at=datetime.now(timezone.utc),
+            )
             session.add(conversation)
             await session.flush()
 
-        # Retrieve previous messages.
+        # 2. Retrieve previous conversation messages.
         result = await session.scalars(
             select(Message)
             .where(Message.conversation_id == conversation.id)
             .order_by(Message.id)
         )
+
         history = list(result)
 
-        messages = []
+        # 3. Build messages for the LLM.
+        system_prompt = get_assistant_prompt(data.assistant_type)
+
         if data.system_prompt:
-            messages.append(SystemMessage(content=data.system_prompt))
+            system_prompt += "\n\nAdditional instructions:\n" + data.system_prompt
+
+        messages = [SystemMessage(content=system_prompt)]
 
         for item in history:
             if item.role == "user":
@@ -78,21 +99,38 @@ async def chat(
 
         messages.append(HumanMessage(content=data.message))
 
-        # Call the central LLM gateway.
-        gateway_result = await LLMGateway(session).invoke(
-            messages,
-            assistant_type=data.assistant_type,
-            conversation_id=conversation.id,
-            model_id=data.model_id,
+        # 4. Build and execute the LangGraph workflow.
+        graph = build_llm_graph(session)
+
+        graph_result = await graph.ainvoke(
+            {
+                "messages": messages,
+                "assistant_type": data.assistant_type,
+                "conversation_id": conversation.id,
+                "model_id": data.model_id,
+                "response": "",
+                "usage_records": [],
+            }
         )
 
-        response_text = (
-            gateway_result.content
-            if isinstance(gateway_result.content, str)
-            else str(gateway_result.content)
-        )
+        # 5. Extract final response.
+        response_text = graph_result["response"]
 
-        # Persist both messages.
+        # 6. Aggregate usage across all LLM calls in this graph run.
+        usage_records = graph_result["usage_records"]
+
+        if not usage_records:
+            raise RuntimeError("The LLM workflow returned no usage records.")
+
+        input_tokens = sum(item["input_tokens"] for item in usage_records)
+
+        output_tokens = sum(item["output_tokens"] for item in usage_records)
+
+        total_cost = sum(item["total_cost"] for item in usage_records)
+
+        final_usage = usage_records[-1]
+
+        # 7. Save the user message and final assistant response.
         session.add_all(
             [
                 Message(
@@ -112,22 +150,37 @@ async def chat(
 
         await session.commit()
 
+        # 8. Return the response.
         return LLMChatResponse(
-            request_id=gateway_result.request_id,
+            request_id=final_usage["request_id"],
             conversation_id=conversation.id,
             response=response_text,
-            provider=gateway_result.provider,
-            model_name=gateway_result.model_name,
-            input_tokens=gateway_result.input_tokens,
-            output_tokens=gateway_result.output_tokens,
-            total_cost=gateway_result.total_cost,
+            provider=final_usage["provider"],
+            model_name=final_usage["model_name"],
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_cost=total_cost,
         )
 
     except HTTPException:
         raise
+
     except LLMGatewayError as exc:
         await session.rollback()
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        ) from exc
+
+    except ValueError as exc:
+        await session.rollback()
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
     except Exception:
         await session.rollback()
         raise

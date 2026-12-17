@@ -3,7 +3,6 @@ import os
 import re
 import time
 import uuid
-
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -19,17 +18,18 @@ from assistant.models.llm_usage import LLMUsage
 
 @dataclass
 class GatewayResponse:
-    content: object
+    content: str | list
     request_id: str
     provider: str
     model_name: str
     input_tokens: int
     output_tokens: int
     total_cost: float
+    message: BaseMessage
 
 
 class LLMGatewayError(Exception):
-    """Raised when no configured model can complete an LLM request."""
+    pass
 
 
 class LLMGateway:
@@ -43,23 +43,26 @@ class LLMGateway:
         assistant_type: str = "general",
         conversation_id: str | None = None,
         model_id: int | None = None,
+        tools: list | None = None,
     ) -> GatewayResponse:
 
         request_id = str(uuid.uuid4())
-
         models = await self._get_models(model_id)
 
         if not models:
-            raise LLMGatewayError("No enabled LLM model is configured.")
+            raise LLMGatewayError("No enabled LLM models are configured.")
 
-        errors = []
+        attempts = []
 
         for model in models:
             for attempt in range(1, model.max_retries + 2):
-                started = time.monotonic()
+                start_time = time.monotonic()
 
                 try:
                     client = self._create_client(model)
+
+                    if tools:
+                        client = client.bind_tools(tools)
 
                     response = await asyncio.wait_for(
                         client.ainvoke(messages),
@@ -69,27 +72,30 @@ class LLMGateway:
                     input_tokens, output_tokens = self._get_token_usage(response)
 
                     input_cost = (
-                        input_tokens * model.input_price_per_million / 1_000_000
-                    )
+                        input_tokens * model.input_price_per_million
+                    ) / 1_000_000
 
                     output_cost = (
-                        output_tokens * model.output_price_per_million / 1_000_000
-                    )
+                        output_tokens * model.output_price_per_million
+                    ) / 1_000_000
 
                     total_cost = input_cost + output_cost
+
+                    duration_ms = int((time.monotonic() - start_time) * 1000)
 
                     await self._record_usage(
                         request_id=request_id,
                         conversation_id=conversation_id,
                         assistant_type=assistant_type,
                         model=model,
-                        attempt=attempt,
+                        attempt_number=attempt,
                         success=True,
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
                         input_cost=input_cost,
                         output_cost=output_cost,
-                        duration_ms=int((time.monotonic() - started) * 1000),
+                        total_cost=total_cost,
+                        duration_ms=duration_ms,
                     )
 
                     return GatewayResponse(
@@ -100,27 +106,32 @@ class LLMGateway:
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
                         total_cost=total_cost,
+                        message=response,
                     )
 
                 except Exception as exc:
-                    duration_ms = int((time.monotonic() - started) * 1000)
+                    duration_ms = int((time.monotonic() - start_time) * 1000)
 
-                    error_message = self._safe_error(exc)
+                    safe_error = self._safe_error(str(exc))
+                    attempts.append(
+                        f"{model.provider}/{model.model_name} "
+                        f"attempt {attempt}: {safe_error}"
+                    )
 
                     await self._record_usage(
                         request_id=request_id,
                         conversation_id=conversation_id,
                         assistant_type=assistant_type,
                         model=model,
-                        attempt=attempt,
+                        attempt_number=attempt,
                         success=False,
+                        input_tokens=0,
+                        output_tokens=0,
+                        input_cost=0.0,
+                        output_cost=0.0,
+                        total_cost=0.0,
                         duration_ms=duration_ms,
-                        error=error_message,
-                    )
-
-                    errors.append(
-                        f"{model.provider}/{model.model_name}, "
-                        f"attempt {attempt}: {error_message}"
+                        error=safe_error,
                     )
 
                     if not self._should_retry(exc, model):
@@ -129,8 +140,10 @@ class LLMGateway:
                     if attempt <= model.max_retries:
                         await asyncio.sleep(model.retry_delay_seconds)
 
+        details = "; ".join(attempts)
+
         raise LLMGatewayError(
-            "All configured LLM attempts failed. " + " | ".join(errors)
+            f"All configured LLM attempts failed. Attempts: {details}"
         )
 
     async def _get_models(
@@ -141,52 +154,44 @@ class LLMGateway:
         if model_id is not None:
             selected = await self.session.get(LLMModel, model_id)
 
-            if selected is None:
-                raise LLMGatewayError(f"LLM model {model_id} does not exist.")
+            if selected is None or not selected.enabled:
+                raise LLMGatewayError("Requested model does not exist or is disabled.")
 
-            if not selected.enabled:
-                raise LLMGatewayError(f"LLM model {model_id} is disabled.")
-
-            fallbacks = await self.session.scalars(
+            result = await self.session.scalars(
                 select(LLMModel)
                 .where(
                     LLMModel.enabled.is_(True),
                     LLMModel.id != selected.id,
                 )
-                .order_by(LLMModel.fallback_priority)
+                .order_by(
+                    LLMModel.fallback_priority,
+                    LLMModel.id,
+                )
             )
 
-            return [selected, *fallbacks.all()]
+            return [selected, *list(result)]
 
-        default_model = await self.session.scalar(
-            select(LLMModel).where(
-                LLMModel.is_default.is_(True),
-                LLMModel.enabled.is_(True),
-            )
-        )
-
-        if default_model is None:
-            raise LLMGatewayError("No enabled default LLM model is configured.")
-
-        fallbacks = await self.session.scalars(
+        result = await self.session.scalars(
             select(LLMModel)
-            .where(
-                LLMModel.enabled.is_(True),
-                LLMModel.id != default_model.id,
+            .where(LLMModel.enabled.is_(True))
+            .order_by(
+                LLMModel.is_default.desc(),
+                LLMModel.fallback_priority,
+                LLMModel.id,
             )
-            .order_by(LLMModel.fallback_priority)
         )
 
-        return [default_model, *fallbacks.all()]
+        return list(result)
 
     def _create_client(self, model: LLMModel):
+
         provider = model.provider.lower()
 
         if provider == "anthropic":
             api_key = os.getenv("ANTHROPIC_API_KEY")
 
             if not api_key:
-                raise LLMGatewayError("ANTHROPIC_API_KEY is not configured.")
+                raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
 
             return ChatAnthropic(
                 model=model.model_name,
@@ -199,7 +204,7 @@ class LLMGateway:
             api_key = os.getenv("OPENAI_API_KEY")
 
             if not api_key:
-                raise LLMGatewayError("OPENAI_API_KEY is not configured.")
+                raise RuntimeError("OPENAI_API_KEY is not configured.")
 
             return ChatOpenAI(
                 model=model.model_name,
@@ -208,71 +213,63 @@ class LLMGateway:
                 max_retries=0,
             )
 
-        raise LLMGatewayError(f"Unsupported LLM provider: {provider}")
+        raise ValueError(f"Unsupported LLM provider: {provider}")
 
     @staticmethod
-    def _get_token_usage(response) -> tuple[int, int]:
-        usage = getattr(response, "usage_metadata", None) or {}
+    def _get_token_usage(response: BaseMessage) -> tuple[int, int]:
 
-        input_tokens = usage.get("input_tokens", 0)
-        output_tokens = usage.get("output_tokens", 0)
+        usage = getattr(response, "usage_metadata", None)
 
-        if not input_tokens and not output_tokens:
-            metadata = getattr(response, "response_metadata", {}) or {}
-            provider_usage = metadata.get("usage", {}) or {}
-
-            input_tokens = provider_usage.get(
-                "input_tokens",
-                provider_usage.get("prompt_tokens", 0),
-            )
-            output_tokens = provider_usage.get(
-                "output_tokens",
-                provider_usage.get("completion_tokens", 0),
+        if usage:
+            return (
+                int(usage.get("input_tokens", 0)),
+                int(usage.get("output_tokens", 0)),
             )
 
-        return int(input_tokens or 0), int(output_tokens or 0)
+        metadata = getattr(response, "response_metadata", {}) or {}
+        usage = metadata.get("usage", {}) or {}
+
+        return (
+            int(
+                usage.get(
+                    "input_tokens",
+                    usage.get("prompt_tokens", 0),
+                )
+            ),
+            int(
+                usage.get(
+                    "output_tokens",
+                    usage.get("completion_tokens", 0),
+                )
+            ),
+        )
 
     @staticmethod
-    def _should_retry(exc: Exception, model: LLMModel) -> bool:
-        if isinstance(exc, LLMGatewayError):
-            return False
+    def _should_retry(
+        exc: Exception,
+        model: LLMModel,
+    ) -> bool:
 
-        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
-            return True
+        error = str(exc).lower()
 
-        message = str(exc).lower()
-
-        categories = {
-            "timeout": ("timeout", "timed out"),
-            "rate_limit": ("rate limit", "rate_limit", "429"),
-            "server_error": ("500", "502", "503", "504", "server error"),
-            "connection": ("connection", "connect error"),
+        retry_conditions = {
+            "timeout": (
+                isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+                or "timeout" in error
+            ),
+            "rate_limit": (
+                "429" in error or "rate limit" in error or "too many requests" in error
+            ),
+            "server_error": (
+                any(code in error for code in ["500", "502", "503", "504"])
+                or "internal server error" in error
+            ),
+            "connection": ("connection" in error or "network" in error),
         }
 
-        configured = model.retry_on or list(categories)
+        configured = model.retry_on or []
 
-        return any(
-            phrase in message
-            for category in configured
-            for phrase in categories.get(category, (category,))
-        )
-
-    @staticmethod
-    def _safe_error(exc: Exception) -> str:
-        message = str(exc)
-
-        for key_name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-            secret = os.getenv(key_name)
-            if secret:
-                message = message.replace(secret, "[REDACTED]")
-
-        message = re.sub(
-            r"(sk-[A-Za-z0-9_-]{8,})",
-            "[REDACTED]",
-            message,
-        )
-
-        return f"{type(exc).__name__}: {message[:1000]}"
+        return any(retry_conditions.get(condition, False) for condition in configured)
 
     async def _record_usage(
         self,
@@ -281,34 +278,55 @@ class LLMGateway:
         conversation_id: str | None,
         assistant_type: str,
         model: LLMModel,
-        attempt: int,
+        attempt_number: int,
         success: bool,
-        input_tokens: int = 0,
-        output_tokens: int = 0,
-        input_cost: float = 0.0,
-        output_cost: float = 0.0,
-        duration_ms: int = 0,
+        input_tokens: int,
+        output_tokens: int,
+        input_cost: float,
+        output_cost: float,
+        total_cost: float,
+        duration_ms: int,
         error: str | None = None,
     ) -> None:
 
-        record = LLMUsage(
-            request_id=request_id,
-            conversation_id=conversation_id,
-            assistant_type=assistant_type,
-            provider=model.provider,
-            model_name=model.model_name,
-            attempt_number=attempt,
-            success=success,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            input_cost=input_cost,
-            output_cost=output_cost,
-            total_cost=input_cost + output_cost,
-            duration_ms=duration_ms,
-            error=error,
+        self.session.add(
+            LLMUsage(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                assistant_type=assistant_type,
+                provider=model.provider,
+                model_name=model.model_name,
+                attempt_number=attempt_number,
+                success=success,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                input_cost=input_cost,
+                output_cost=output_cost,
+                total_cost=total_cost,
+                duration_ms=duration_ms,
+                error=error,
+            )
         )
 
-        self.session.add(record)
-
-        # Persist each attempt, including failed attempts, immediately.
         await self.session.commit()
+
+    @staticmethod
+    def _safe_error(error: str) -> str:
+
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "GOOGLE_API_KEY",
+        ]:
+            value = os.getenv(key)
+
+            if value:
+                error = error.replace(value, "[REDACTED]")
+
+        error = re.sub(
+            r"(sk-[A-Za-z0-9_-]{10,})",
+            "[REDACTED]",
+            error,
+        )
+
+        return error
